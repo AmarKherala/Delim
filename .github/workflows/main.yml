@@ -1,11 +1,11 @@
 
-name: GoFile to 360p
+name: GoFile 360p Converter
 
 on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "Paste your GoFile share link"
+        description: "GoFile share link"
         required: true
         type: string
 
@@ -15,15 +15,26 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          node-version: 22
+          python-version: "3.12"
 
-      - name: Install FFmpeg and tools
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg jq
+
+          python -m pip install \
+            requests==2.32.5 \
+            pathvalidate==3.3.1 \
+            "curl_cffi>=0.7.0"
+
+      - name: Get latest GoFile downloader
+        run: |
+          git clone --depth 1 \
+            https://github.com/martadams89/gofile-dl.git \
+            gofile-dl
 
       - name: Download from GoFile
         env:
@@ -31,39 +42,24 @@ jobs:
         run: |
           mkdir -p downloads converted
 
-          npx --yes gofile-dl \
-            --jobs 2 \
-            --overwrite \
-            -o ./downloads \
-            "$VIDEO_URL"
+          python gofile-dl/run.py \
+            "$VIDEO_URL" \
+            -d downloads
 
-      - name: Convert videos to 360p
-        id: convert
+          echo "Download finished."
+
+      - name: Convert to 360p
         run: |
-          mapfile -d '' VIDEOS < <(
-            find downloads -type f \
-              \( -iname '*.mp4' \
-              -o -iname '*.mkv' \
-              -o -iname '*.mov' \
-              -o -iname '*.avi' \
-              -o -iname '*.webm' \
-              -o -iname '*.m4v' \) \
-              -print0 | sort -z
-          )
+          shopt -s nocaseglob
 
-          if [ ${#VIDEOS[@]} -eq 0 ]; then
-            echo "No supported video files found."
-            exit 1
-          fi
+          count=0
 
-          index=0
+          while IFS= read -r -d '' VIDEO; do
+            count=$((count + 1))
 
-          for VIDEO in "${VIDEOS[@]}"; do
-            index=$((index + 1))
+            OUTPUT="converted/video_${count}_360p.mp4"
 
             echo "Converting: $VIDEO"
-
-            OUTPUT="converted/video_${index}_360p.mp4"
 
             ffmpeg -hide_banner -y \
               -i "$VIDEO" \
@@ -78,16 +74,31 @@ jobs:
 
             ffprobe -v error "$OUTPUT"
 
-          done
+          done < <(
+            find downloads -type f \
+              \( -iname '*.mp4' \
+              -o -iname '*.mkv' \
+              -o -iname '*.avi' \
+              -o -iname '*.mov' \
+              -o -iname '*.webm' \
+              -o -iname '*.m4v' \) \
+              -print0
+          )
 
-          echo "count=$index" >> "$GITHUB_OUTPUT"
+          if [ "$count" -eq 0 ]; then
+            echo "No video files found."
+            exit 1
+          fi
 
-      - name: Upload converted videos to GoFile
+          echo "Converted $count video(s)."
+
+      - name: Upload to GoFile
         run: |
           shopt -s nullglob
 
           for VIDEO in converted/*.mp4; do
-            echo "Uploading: $VIDEO"
+
+            echo "Uploading $VIDEO"
 
             RESPONSE=$(curl -fsS \
               --retry 3 \
@@ -100,22 +111,20 @@ jobs:
             LINK=$(echo "$RESPONSE" | jq -r '.data.downloadPage // empty')
 
             if [ "$STATUS" != "ok" ] || [ -z "$LINK" ]; then
-              echo "Upload failed!"
+              echo "GoFile upload failed."
               exit 1
             fi
-
-            echo "Uploaded successfully: $LINK"
 
             {
               echo "### $(basename "$VIDEO")"
               echo ""
-              echo "[Watch / Download video]($LINK)"
+              echo "[Watch your 360p video]($LINK)"
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
 
           done
 
-      - name: Complete
+      - name: Finish
         run: |
-          echo "## All videos converted and uploaded!" >> "$GITHUB_STEP_SUMMARY"
-          echo "Resolution: 360p" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Conversion completed successfully!" \
+            >> "$GITHUB_STEP_SUMMARY"
