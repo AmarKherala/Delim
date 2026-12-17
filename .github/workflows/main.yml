@@ -1,0 +1,67 @@
+
+name: GoFile Video Converter (360p)
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "GoFile direct download URL"
+        required: true
+        type: string
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg jq
+
+      - name: Download video
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+        run: |
+          curl -fL --retry 3 "$VIDEO_URL" -o original_video
+
+          if ! ffprobe -v error original_video >/dev/null 2>&1; then
+            echo "Downloaded file is not a valid video."
+            exit 1
+          fi
+
+      - name: Convert to 360p
+        run: |
+          ffmpeg -i original_video \
+            -vf "scale=-2:360" \
+            -c:v libx264 \
+            -preset veryfast \
+            -crf 28 \
+            -c:a aac \
+            -b:a 96k \
+            -movflags +faststart \
+            -y converted_360p.mp4
+
+      - name: Upload to GoFile
+        run: |
+          RESPONSE=$(curl -fsS \
+            -F "file=@converted_360p.mp4" \
+            https://upload.gofile.io/uploadfile)
+
+          echo "$RESPONSE" | jq .
+
+          LINK=$(echo "$RESPONSE" | jq -r '.data.downloadPage')
+
+          if [ "$LINK" = "null" ] || [ -z "$LINK" ]; then
+            echo "GoFile upload failed."
+            exit 1
+          fi
+
+          echo "VIDEO_LINK=$LINK" >> "$GITHUB_ENV"
+
+      - name: Show video link
+        run: |
+          echo "### Your 360p video is ready!" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Watch your video on GoFile]($VIDEO_LINK)" >> "$GITHUB_STEP_SUMMARY"
