@@ -1,11 +1,11 @@
 
-name: GoFile Video Converter (360p)
+name: GoFile to 360p
 
 on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "GoFile direct download URL"
+        description: "Paste your GoFile share link"
         required: true
         type: string
 
@@ -15,53 +15,107 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Install FFmpeg
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install FFmpeg and tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg jq
 
-      - name: Download video
+      - name: Download from GoFile
         env:
           VIDEO_URL: ${{ inputs.video_url }}
         run: |
-          curl -fL --retry 3 "$VIDEO_URL" -o original_video
+          mkdir -p downloads converted
 
-          if ! ffprobe -v error original_video >/dev/null 2>&1; then
-            echo "Downloaded file is not a valid video."
+          npx --yes gofile-dl \
+            --jobs 2 \
+            --overwrite \
+            -o ./downloads \
+            "$VIDEO_URL"
+
+      - name: Convert videos to 360p
+        id: convert
+        run: |
+          mapfile -d '' VIDEOS < <(
+            find downloads -type f \
+              \( -iname '*.mp4' \
+              -o -iname '*.mkv' \
+              -o -iname '*.mov' \
+              -o -iname '*.avi' \
+              -o -iname '*.webm' \
+              -o -iname '*.m4v' \) \
+              -print0 | sort -z
+          )
+
+          if [ ${#VIDEOS[@]} -eq 0 ]; then
+            echo "No supported video files found."
             exit 1
           fi
 
-      - name: Convert to 360p
+          index=0
+
+          for VIDEO in "${VIDEOS[@]}"; do
+            index=$((index + 1))
+
+            echo "Converting: $VIDEO"
+
+            OUTPUT="converted/video_${index}_360p.mp4"
+
+            ffmpeg -hide_banner -y \
+              -i "$VIDEO" \
+              -vf "scale=-2:360" \
+              -c:v libx264 \
+              -preset veryfast \
+              -crf 28 \
+              -c:a aac \
+              -b:a 96k \
+              -movflags +faststart \
+              "$OUTPUT"
+
+            ffprobe -v error "$OUTPUT"
+
+          done
+
+          echo "count=$index" >> "$GITHUB_OUTPUT"
+
+      - name: Upload converted videos to GoFile
         run: |
-          ffmpeg -i original_video \
-            -vf "scale=-2:360" \
-            -c:v libx264 \
-            -preset veryfast \
-            -crf 28 \
-            -c:a aac \
-            -b:a 96k \
-            -movflags +faststart \
-            -y converted_360p.mp4
+          shopt -s nullglob
 
-      - name: Upload to GoFile
+          for VIDEO in converted/*.mp4; do
+            echo "Uploading: $VIDEO"
+
+            RESPONSE=$(curl -fsS \
+              --retry 3 \
+              -F "file=@${VIDEO}" \
+              https://upload.gofile.io/uploadfile)
+
+            echo "$RESPONSE" | jq .
+
+            STATUS=$(echo "$RESPONSE" | jq -r '.status')
+            LINK=$(echo "$RESPONSE" | jq -r '.data.downloadPage // empty')
+
+            if [ "$STATUS" != "ok" ] || [ -z "$LINK" ]; then
+              echo "Upload failed!"
+              exit 1
+            fi
+
+            echo "Uploaded successfully: $LINK"
+
+            {
+              echo "### $(basename "$VIDEO")"
+              echo ""
+              echo "[Watch / Download video]($LINK)"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+
+          done
+
+      - name: Complete
         run: |
-          RESPONSE=$(curl -fsS \
-            -F "file=@converted_360p.mp4" \
-            https://upload.gofile.io/uploadfile)
-
-          echo "$RESPONSE" | jq .
-
-          LINK=$(echo "$RESPONSE" | jq -r '.data.downloadPage')
-
-          if [ "$LINK" = "null" ] || [ -z "$LINK" ]; then
-            echo "GoFile upload failed."
-            exit 1
-          fi
-
-          echo "VIDEO_LINK=$LINK" >> "$GITHUB_ENV"
-
-      - name: Show video link
-        run: |
-          echo "### Your 360p video is ready!" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "[Watch your video on GoFile]($VIDEO_LINK)" >> "$GITHUB_STEP_SUMMARY"
+          echo "## All videos converted and uploaded!" >> "$GITHUB_STEP_SUMMARY"
+          echo "Resolution: 360p" >> "$GITHUB_STEP_SUMMARY"
